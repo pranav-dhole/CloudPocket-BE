@@ -13,14 +13,13 @@ import cookieParser from "cookie-parser";
 import { checkAuth } from "./middlewares/authMiddleware.js";
 import { connectDB } from "./database.js";
 
-const cookieSecret = "CLOUDPOCKETDADA";
 try {
   const db = await connectDB();
   const app = express();
-  const PORT = 3000;
+  const PORT = process.env.PORT || 3000;
   app.use(express.json());
-  app.use(cors({ origin: "http://localhost:5173", credentials: true }));
-  app.use(cookieParser(cookieSecret));
+  app.use(cors({ origin: process.env.CLIENT_URL, credentials: true }));
+  app.use(cookieParser(process.env.COOKIE_SECRET));
 
   // response header setter
   app.use((req, res, next) => {

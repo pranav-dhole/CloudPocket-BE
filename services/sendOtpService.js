@@ -1,4 +1,3 @@
-import "dotenv/config";
 import { OTP } from "../models/Otpmodel.js";
 import nodemailer from "nodemailer";
 

@@ -1,13 +1,12 @@
 {
   "type": "module",
   "scripts": {
-    "dev": "node --watch app.js"
+    "dev": "node --env-file=.env --watch app.js"
   },
   "dependencies": {
     "bcrypt": "^6.0.0",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",
-    "dotenv": "^18.0.8",
     "express": "^5.2.1",
     "google-auth-library": "^11.3.3",
     "mime-types": "^2.1.35",
