@@ -1,5 +1,7 @@
 import { OTP } from "../models/Otpmodel.js";
 import nodemailer from "nodemailer";
+import crypto from "crypto";
+import { emailLookupSchema } from "../validators/authSchema.js";
 
 // Create a transporter using SMTP
 const transporter = nodemailer.createTransport({
@@ -11,7 +13,16 @@ const transporter = nodemailer.createTransport({
 });
 
 export async function sendOtpService(email) {
-  const genOTP = String(Math.floor(Math.random() * 10000)).padStart(4, "0");
+  const parsed = emailLookupSchema.safeParse(email);
+  if (!parsed.success) {
+    throw new Error(parsed.error.issues[0].message);
+  }
+
+  const cleanEmail = parsed.data.toLowerCase();
+  const genOTP = String(Math.floor(crypto.randomInt(0, 10000))).padStart(
+    4,
+    "0",
+  );
   const htmlTemplate = `<div style="font-family: Arial, sans-serif; padding: 20px; background-color: #f9f9f9; border-radius: 8px; max-width: 400px; margin: auto;">
     <h2 style="color: #333;">Verification Code</h2>
     <p>Hi,</p>
@@ -26,7 +37,7 @@ export async function sendOtpService(email) {
 
   try {
     await OTP.findOneAndUpdate(
-      { email },
+      { email: cleanEmail },
       { otp: genOTP, createdAt: new Date() },
       { upsert: true },
     );

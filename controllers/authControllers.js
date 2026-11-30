@@ -6,6 +6,7 @@ import { verifyGoogleClient } from "../utils/verifyGoogleClient.js";
 import { Folder } from "../models/folderModel.js";
 import { Session } from "../models/sessionModel.js";
 import { redisClient } from "../utils/redisClient.js";
+import { emailLookupSchema, otpSchema } from "../validators/authSchema.js";
 
 export async function sendOtp(req, res) {
   try {
@@ -26,7 +27,11 @@ export async function sendOtp(req, res) {
 
 export async function verifyOtp(req, res) {
   try {
-    const { email, otp } = req.body;
+    const parsed = otpSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ message: parsed.error.issues[0].message });
+    }
+    const { email, otp } = parsed;
     const otpDocument = await OTP.findOne({ email, otp });
     if (!otpDocument) {
       return res.status(404).json({ message: "OTP is invalid or expired" });
@@ -43,24 +48,26 @@ export async function verifyOtp(req, res) {
 
 export async function loginWithGoogle(req, res) {
   const { idToken } = req.body;
+  if (typeof idToken !== "string" || !idToken.trim()) {
+    return res
+      .status(400)
+      .json({ message: "idToken is required to process further" });
+  }
   const { name, email } = await verifyGoogleClient(idToken);
+  const displayName = name?.trim() || email.split("@")[0];
+
+  const parsed = emailLookupSchema.safeParse(email);
+  if (!parsed.success) {
+    throw new Error(parsed.error.issues[0].message);
+  }
+
+  const cleanEmail = parsed.data.toLowerCase();
   const user = await User.findOne({ email, isDeleted: { $ne: true } }).select(
     "-__v +isPasswordSet",
   );
 
   if (user) {
     if (user.isPasswordSet && user.password) {
-      // const sessions = await Session.find({ userId: user._id }).sort({
-      //   createdAt: 1,
-      // });
-
-      // if (sessions.length >= 2) {
-      //   const excessCount = sessions.length - 2 + 1;
-      //   const sessionsToDelete = sessions.slice(0, excessCount);
-      //   const idsToDelete = sessionsToDelete.map((s) => s._id);
-      //   await Session.deleteMany({ _id: { $in: idsToDelete } });
-      // }
-
       const sessions = await redisClient.ft.search(
         "userIdIdx",
         `@userId:{${user._id}}`,
@@ -69,12 +76,6 @@ export async function loginWithGoogle(req, res) {
       if (sessions.total >= 2) {
         await redisClient.json.del(sessions.documents[0].id);
       }
-      console.log(sessions.documents[0]);
-
-      // const session = await Session.create({
-      //   userId: user._id,
-      //   purpose: "normal",
-      // });
 
       const sessionRandomId = crypto.randomUUID();
       const redisKey = `session:${sessionRandomId}`;
@@ -98,11 +99,6 @@ export async function loginWithGoogle(req, res) {
         requiresPasswordSetup: false,
       });
     }
-
-    // const session = await Session.create({
-    //   userId: user._id,
-    //   purpose: "password_setup",
-    // });
 
     const sessionRandomId = crypto.randomUUID();
     const redisKey = `session:${sessionRandomId}`;
@@ -150,7 +146,7 @@ export async function loginWithGoogle(req, res) {
       [
         {
           _id: newUserId,
-          name,
+          name: displayName,
           email,
           rootFolderId,
           isPasswordSet: false,
@@ -158,11 +154,6 @@ export async function loginWithGoogle(req, res) {
       ],
       { session },
     );
-
-    // const newSession = await Session.create({
-    //   userId: newUserId,
-    //   purpose: "password_setup",
-    // });
 
     const newSessionRandomId = crypto.randomUUID();
     const redisKey = `session:${newSessionRandomId}`;
@@ -235,7 +226,6 @@ export async function setPassword(req, res) {
 
     await user.save();
 
-    // await Session.findByIdAndUpdate(req.authSession._id, { purpose: "normal" });
     const sessionKey = req.sessionKey || `${req.signedCookies?.sid}`;
     await redisClient.json.set(sessionKey, "$.purpose", "normal");
 

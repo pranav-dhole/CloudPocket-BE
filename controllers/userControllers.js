@@ -9,6 +9,11 @@ import { rm } from "fs/promises";
 import { getFolderContentsRecursive } from "../utils/getFolderContentsRecursive.js";
 import { STORAGE_PATH } from "../utils/paths.js";
 import { redisClient } from "../utils/redisClient.js";
+import {
+  emailLookupSchema,
+  loginSchema,
+  registerSchema,
+} from "../validators/authSchema.js";
 
 export async function registerUser(req, res) {
   const { name, email, password } = req.body;
@@ -18,12 +23,22 @@ export async function registerUser(req, res) {
     });
   }
 
+  const parsed = registerSchema.safeParse({ name, email, password });
+  if (!parsed.success) {
+    return res.status(400).json({ message: parsed.error.issues[0].message });
+  }
+
   const session = await mongoose.startSession();
   try {
     const rootFolderId = new Types.ObjectId();
     const newUserId = new Types.ObjectId();
 
     session.startTransaction();
+
+    const parsed = emailLookupSchema.safeParse(email);
+    if (!parsed.success) {
+      return res.status(400).json({ message: parsed.error.issues[0].message });
+    }
 
     const otpDocument = await OTP.findOne({ email, verified: true }).session(
       session,
@@ -90,6 +105,12 @@ export async function registerUser(req, res) {
 export async function loginUser(req, res) {
   const { email, password } = req.body;
   try {
+    const parsed = loginSchema.safeParse({ email, password });
+    if (!parsed.success) {
+      console.log(parsed.error.issues[0].message);
+      return res.status(400).json({ message: "Invalid Credentials" });
+    }
+
     const user = await User.findOne({ email, isDeleted: { $ne: true } });
     if (!user) {
       return res.status(401).json({ message: "Invalid Credentials" });
@@ -100,15 +121,6 @@ export async function loginUser(req, res) {
       return res.status(401).json({ message: "Invalid Credentials" });
     }
 
-    // const sessions = await Session.find({ userId: user._id }).sort({
-    //   createdAt: 1,
-    // });
-    // if (sessions.length >= 2) {
-    //   const excessCount = sessions.length - 2 + 1;
-    //   const sessionsToDelete = sessions.slice(0, excessCount);
-    //   const idsToDelete = sessionsToDelete.map((s) => s._id);
-    //   await Session.deleteMany({ _id: { $in: idsToDelete } });
-    // }
     const sessions = await redisClient.ft.search(
       "userIdIdx",
       `@userId:{${user._id}}`,
@@ -129,9 +141,6 @@ export async function loginUser(req, res) {
       await redisClient.json.del(sessions.documents[0].id);
     }
 
-    console.log(sessions);
-
-    // const session = await Session.create({ userId: user._id });
     const sessionRandomId = crypto.randomUUID();
     const redisKey = `session:${sessionRandomId}`;
     await redisClient.json.set(redisKey, "$", {
@@ -161,7 +170,6 @@ export async function loginUser(req, res) {
 export async function logoutUser(req, res) {
   const { sid } = req.signedCookies;
   if (sid) {
-    // await Session.findByIdAndDelete(sid);
     await redisClient.json.del(`session:${sid}`);
   }
 
