@@ -18,9 +18,7 @@ export async function postFolder(req, res) {
     const folderName =
       (req.headers.foldername && req.headers.foldername.trim()) || "New Folder";
 
-    const parentFolder = await Folder.findOne({
-      _id: parentFolderObjectId,
-    })
+    const parentFolder = await Folder.findById(parentFolderObjectId)
       .lean()
       .select("userId");
 
@@ -50,7 +48,7 @@ export async function editFolder(req, res) {
     const folderId = req.params.folderId;
     const folderObjectId = new Types.ObjectId(folderId);
     const user = req.user;
-    const folderData = await Folder.findOne({ _id: folderObjectId })
+    const folderData = await Folder.findById(folderObjectId)
       .lean()
       .select("name userId");
 
@@ -88,7 +86,7 @@ export async function getFolderData(req, res) {
   try {
     const folderId = req.params.folderId || req.user.rootFolderId;
     const folderObjectId = new Types.ObjectId(folderId);
-    const folderData = await Folder.findOne({ _id: folderObjectId })
+    const folderData = await Folder.findById(folderObjectId)
       .lean()
       .select("userId");
 
@@ -126,7 +124,7 @@ export async function deleteFolder(req, res) {
     const folderObjectId = new Types.ObjectId(folderId);
     const userId = req.user._id;
 
-    const targetFolder = await Folder.findOne({ _id: folderObjectId })
+    const targetFolder = await Folder.findById(folderObjectId)
       .lean()
       .select("userId");
 

@@ -12,7 +12,7 @@ export async function deleteFile(req, res) {
   try {
     const { fileId } = req.params;
     const fileObjectId = new Types.ObjectId(fileId);
-    const fileData = await File.findOne({ _id: fileObjectId }).lean();
+    const fileData = await File.findById(fileObjectId).lean();
     if (!fileData) {
       return res.status(404).json({ message: "File doesnt exist" });
     }
@@ -40,7 +40,7 @@ export async function deleteFile(req, res) {
 export async function getFile(req, res) {
   const { fileId } = req.params;
   const fileObjectId = new Types.ObjectId(fileId);
-  const fileData = await File.findOne({ _id: fileObjectId }).lean();
+  const fileData = await File.findById(fileObjectId).lean();
   if (!fileData) {
     return res.status(404).json({ message: "File not found!" });
   }
@@ -75,9 +75,7 @@ export async function postFile(req, res) {
   try {
     const parentFolderId = req.params.parentFolderId || req.user.rootFolderId;
     const parentFolderObjectId = new Types.ObjectId(parentFolderId);
-    const parentFolder = await Folder.findOne({
-      _id: parentFolderObjectId,
-    })
+    const parentFolder = await Folder.findById(parentFolderObjectId)
       .lean()
       .select("userId");
     if (!parentFolder)
@@ -130,7 +128,7 @@ export async function editFile(req, res) {
   try {
     const { fileId } = req.params;
     const fileObjectId = new Types.ObjectId(fileId);
-    const fileData = await File.findOne({ _id: fileObjectId }).lean();
+    const fileData = await File.findById(fileObjectId).lean();
     if (!fileData)
       return res.status(404).json({ message: "File doesnt exist" });
 
