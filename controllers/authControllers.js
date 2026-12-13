@@ -4,7 +4,6 @@ import { User } from "../models/userModel.js";
 import { sendOtpService } from "../services/sendOtpService.js";
 import { verifyGoogleClient } from "../utils/verifyGoogleClient.js";
 import { Folder } from "../models/folderModel.js";
-import { Session } from "../models/sessionModel.js";
 import { redisClient } from "../utils/redisClient.js";
 import { emailLookupSchema, otpSchema } from "../validators/authSchema.js";
 
@@ -13,11 +12,16 @@ export async function sendOtp(req, res) {
     const { email } = req.body;
     if (!email) {
       return res
-        .status(404)
+        .status(400)
         .json({ message: "Email is required for sending OTP" });
     }
-    await sendOtpService(email);
 
+    const parsed = emailLookupSchema.safeParse(email);
+    if (!parsed.success) {
+      throw new Error(parsed.error.issues[0].message);
+    }
+
+    await sendOtpService(email);
     return res.status(201).json({ message: "OTP sent successfully" });
   } catch (err) {
     console.log(err);
@@ -31,7 +35,7 @@ export async function verifyOtp(req, res) {
     if (!parsed.success) {
       return res.status(400).json({ message: parsed.error.issues[0].message });
     }
-    const { email, otp } = parsed;
+    const { email, otp } = parsed.data;
     const otpDocument = await OTP.findOne({ email, otp });
     if (!otpDocument) {
       return res.status(404).json({ message: "OTP is invalid or expired" });
@@ -62,9 +66,10 @@ export async function loginWithGoogle(req, res) {
   }
 
   const cleanEmail = parsed.data.toLowerCase();
-  const user = await User.findOne({ email, isDeleted: { $ne: true } }).select(
-    "-__v +isPasswordSet",
-  );
+  const user = await User.findOne({
+    email: cleanEmail,
+    isDeleted: { $ne: true },
+  }).select("-__v +isPasswordSet");
 
   if (user) {
     if (user.isPasswordSet && user.password) {
@@ -134,7 +139,7 @@ export async function loginWithGoogle(req, res) {
       [
         {
           _id: rootFolderId,
-          name: `root-${email}`,
+          name: `root-${cleanEmail}`,
           parentFolderId: null,
           userId: newUserId,
         },
@@ -147,7 +152,7 @@ export async function loginWithGoogle(req, res) {
         {
           _id: newUserId,
           name: displayName,
-          email,
+          email: cleanEmail,
           rootFolderId,
           isPasswordSet: false,
         },
@@ -155,10 +160,12 @@ export async function loginWithGoogle(req, res) {
       { session },
     );
 
+    await session.commitTransaction();
+
     const newSessionRandomId = crypto.randomUUID();
     const redisKey = `session:${newSessionRandomId}`;
     await redisClient.json.set(redisKey, "$", {
-      userId: user._id,
+      userId: newUserId,
       purpose: "password_setup",
       createdAt: Date.now(),
     });
@@ -170,7 +177,6 @@ export async function loginWithGoogle(req, res) {
       maxAge: 60 * 60 * 1000,
     });
 
-    await session.commitTransaction();
     return res.status(201).json({
       message: "Google verification successful. Please set your password.",
       requiresPasswordSetup: true,
@@ -226,7 +232,7 @@ export async function setPassword(req, res) {
 
     await user.save();
 
-    const sessionKey = req.sessionKey || `${req.signedCookies?.sid}`;
+    const sessionKey = req.sessionKey || `session:${req.signedCookies?.sid}`;
     await redisClient.json.set(sessionKey, "$.purpose", "normal");
 
     return res.status(200).json({

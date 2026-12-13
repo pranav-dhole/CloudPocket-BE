@@ -18,12 +18,18 @@ export async function deleteFile(req, res) {
     }
     const filePath = path.join(STORAGE_PATH, fileId + fileData?.fileExtension);
 
-    const parentFolderData = await Folder.find({
+    const parentFolderData = await Folder.findOne({
       _id: fileData.parentFolderId,
     }).lean();
 
     if (!parentFolderData)
       return res.status(404).json({ message: "Parent folder doesnt exist" });
+
+    if (!parentFolderData.userId.equals(req.user._id)) {
+      return res
+        .status(403)
+        .json({ message: "You are not authorized to delete this file" });
+    }
 
     await File.deleteOne({ _id: fileObjectId });
     await rm(filePath, {
@@ -50,6 +56,7 @@ export async function getFile(req, res) {
   })
     .lean()
     .select("userId");
+
   if (!parentFolder.userId.equals(req.user._id)) {
     return res
       .status(401)
@@ -137,8 +144,10 @@ export async function editFile(req, res) {
     })
       .lean()
       .select("userId");
+
     if (!parentFolder)
       return res.status(404).json({ message: "Parent folder doesnt exist" });
+
     if (!parentFolder.userId.equals(req.user._id)) {
       return res
         .status(401)

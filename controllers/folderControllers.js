@@ -1,5 +1,4 @@
 import { rm } from "fs/promises";
-import path, { join } from "path";
 import { STORAGE_PATH } from "../utils/paths.js";
 import { getFolderContentsRecursive } from "../utils/getFolderContentsRecursive.js";
 import { Folder } from "../models/folderModel.js";
@@ -21,6 +20,9 @@ export async function postFolder(req, res) {
     const parentFolder = await Folder.findById(parentFolderObjectId)
       .lean()
       .select("userId");
+
+    if (!parentFolder)
+      return res.status(404).json({ message: "Folder doesnt exist" });
 
     if (!parentFolder.userId.equals(req.user._id)) {
       return res
@@ -58,19 +60,24 @@ export async function editFolder(req, res) {
     if (!folderData.userId.equals(user._id)) {
       return res
         .status(403)
-        .json({ message: "You are authorized to edit this folder" });
+        .json({ message: "You are not authorized to edit this folder" });
     }
 
     const newFolderName = req.body.newFolderName;
-    if (newFolderName === folderData.name) {
-      return res.status(403).json({ message: "Folder name denied" });
-    } else if (!newFolderName || !newFolderName.trim()) {
+    if (
+      !newFolderName ||
+      !newFolderName.trim() ||
+      typeof newFolderName !== "string"
+    ) {
       return res.status(400).json({ message: "Folder name is required" });
+    }
+    if (newFolderName.trim() === folderData.name) {
+      return res.status(403).json({ message: "Folder name denied" });
     }
 
     await Folder.updateOne(
       { _id: folderObjectId, userId: user._id },
-      { $set: { name: newFolderName } },
+      { $set: { name: newFolderName.trim() } },
     );
 
     return res.status(200).json({ message: "Folder renamed successfully" });
