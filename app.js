@@ -12,6 +12,7 @@ import cors from "cors";
 import cookieParser from "cookie-parser";
 import { checkAuth } from "./middlewares/authMiddleware.js";
 import { connectDB } from "./database.js";
+import { globalRateLimiter } from "./utils/rateLimiters.js";
 
 try {
   const db = await connectDB();
@@ -20,6 +21,7 @@ try {
   app.use(express.json());
   app.use(cors({ origin: process.env.CLIENT_URL, credentials: true }));
   app.use(cookieParser(process.env.COOKIE_SECRET));
+  app.use(globalRateLimiter);
 
   // response header setter
   app.use((req, res, next) => {

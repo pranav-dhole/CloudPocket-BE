@@ -13,14 +13,15 @@ import {
   recoverSoftDeletedUser,
   changeUserRoles,
 } from "../controllers/userControllers.js";
+import { authRateLimiter } from "../utils/rateLimiters.js";
 
 const router = express.Router();
 
 // handling the registeration of an new user
-router.post("/register", registerUser);
+router.post("/register", authRateLimiter, registerUser);
 
 // handling login of an registered user
-router.post("/login", loginUser);
+router.post("/login", authRateLimiter, loginUser);
 
 // handling logout of an registered user
 router.post("/logout", logoutUser);
