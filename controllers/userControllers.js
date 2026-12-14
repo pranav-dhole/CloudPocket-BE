@@ -1,6 +1,8 @@
 import { User } from "../models/userModel.js";
 import { Folder } from "../models/folderModel.js";
 import { File } from "../models/fileModel.js";
+import path from "path";
+import { unlink } from "fs/promises";
 import mongoose, { Types } from "mongoose";
 import bcrypt from "bcrypt";
 import { Session } from "../models/sessionModel.js";
@@ -15,17 +17,89 @@ import {
   registerSchema,
 } from "../validators/authSchema.js";
 
-export async function registerUser(req, res) {
-  const { name, email, password } = req.body;
-  if (!name || name.trim().length < 3) {
-    return res.status(400).json({
-      message: "Name must be at least 3 characters long",
-    });
-  }
+const ROLE_HIERARCHY = {
+  User: 1,
+  Manager: 2,
+  Admin: 3,
+  Owner: 4,
+};
 
-  const parsed = registerSchema.safeParse({ name, email, password });
+function toObjectId(id) {
+  if (typeof id !== "string" || !Types.ObjectId.isValid(id)) {
+    return null;
+  }
+  return new Types.ObjectId(id);
+}
+
+async function getRedisSessionsByUserId(userId) {
+  const res = await redisClient.ft.search(
+    "userIdIdx",
+    `@userId:{${userId.toString()}}`,
+    {
+      RETURN: [],
+      LIMIT: { from: 0, size: 100 },
+    },
+  );
+  return res.documents || [];
+}
+
+async function deleteAllRedisSessionsForUser(userId) {
+  const docs = await getRedisSessionsByUserId(userId);
+  for (const doc of docs) {
+    if (doc.id) {
+      await redisClient.json.del(doc.id);
+    }
+  }
+}
+
+async function deleteFolderTreeAndFiles(folderObjectId, userId) {
+  const { folderIds, fileIds } = await getFolderContentsRecursive(
+    folderObjectId,
+    userId,
+  );
+  const allFolderIds = Array.from(
+    new Set([
+      ...folderIds.map((id) => id.toString()),
+      folderObjectId.toString(),
+    ]),
+  ).map((id) => new Types.ObjectId(id));
+
+  const extractedFileIds = fileIds.map((file) => file._id);
+
+  await Promise.all([
+    File.deleteMany({ _id: { $in: extractedFileIds } }),
+    Folder.deleteMany({ _id: { $in: allFolderIds } }),
+  ]);
+
+  await Promise.all(
+    fileIds.map((file) => {
+      const filePath = path.join(
+        STORAGE_PATH,
+        `${file._id.toString()}${file.fileExtension || ""}`,
+      );
+      return unlink(filePath).catch((err) => {
+        if (err.code !== "ENOENT") {
+          console.warn("Failed to remove file from disk:", filePath, err);
+        }
+      });
+    }),
+  );
+}
+
+export async function registerUser(req, res) {
+  const parsed = registerSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({ message: parsed.error.issues[0].message });
+  }
+
+  const cleanName = parsed.data.name.trim();
+  const cleanEmail = parsed.data.email.trim().toLowerCase();
+  const password = parsed.data.password;
+
+  if (cleanName.length < 3) {
+    return res
+      .status(400)
+      .json({ message: "Name must be at least 3 characters long" });
   }
 
   const session = await mongoose.startSession();
@@ -35,21 +109,19 @@ export async function registerUser(req, res) {
 
     session.startTransaction();
 
-    const parsed = emailLookupSchema.safeParse(email);
-    if (!parsed.success) {
-      return res.status(400).json({ message: parsed.error.issues[0].message });
-    }
+    const otpDocument = await OTP.findOne({
+      email: cleanEmail,
+      verified: true,
+    }).session(session);
 
-    const otpDocument = await OTP.findOne({ email, verified: true }).session(
-      session,
-    );
     if (!otpDocument) {
+      await session.abortTransaction();
       return res
         .status(400)
         .json({ message: "Email not verified. Please verify OTP first." });
     }
 
-    const rootFolder = await Folder.create(
+    await Folder.create(
       [
         {
           _id: rootFolderId,
@@ -65,8 +137,8 @@ export async function registerUser(req, res) {
       [
         {
           _id: newUserId,
-          name,
-          email,
+          name: cleanName,
+          email: cleanEmail,
           password,
           rootFolderId,
         },
@@ -76,6 +148,7 @@ export async function registerUser(req, res) {
 
     await otpDocument.deleteOne({ session });
     await session.commitTransaction();
+
     return res.status(201).json({ message: "Account registered successfully" });
   } catch (err) {
     await session.abortTransaction();
@@ -103,20 +176,25 @@ export async function registerUser(req, res) {
 }
 
 export async function loginUser(req, res) {
-  const { email, password } = req.body;
   try {
-    const parsed = loginSchema.safeParse({ email, password });
+    const parsed = loginSchema.safeParse(req.body);
     if (!parsed.success) {
       console.log(parsed.error.issues[0].message);
       return res.status(400).json({ message: "Invalid Credentials" });
     }
 
-    const user = await User.findOne({ email, isDeleted: { $ne: true } });
+    const cleanEmail = parsed.data.email.trim().toLowerCase();
+    const password = String(parsed.data.password);
+
+    const user = await User.findOne({
+      email: cleanEmail,
+      isDeleted: { $ne: true },
+    });
     if (!user) {
       return res.status(401).json({ message: "Invalid Credentials" });
     }
 
-    const isPasswordCorrect = await user.comparePassword(String(password));
+    const isPasswordCorrect = await user.comparePassword(password);
     if (!isPasswordCorrect) {
       return res.status(401).json({ message: "Invalid Credentials" });
     }
@@ -137,7 +215,7 @@ export async function loginUser(req, res) {
       },
     );
 
-    if (sessions.total >= 2) {
+    if (sessions.total >= 2 && sessions.documents[0]?.id) {
       await redisClient.json.del(sessions.documents[0].id);
     }
 
@@ -168,7 +246,7 @@ export async function loginUser(req, res) {
 }
 
 export async function logoutUser(req, res) {
-  const { sid } = req.signedCookies;
+  const sid = req.signedCookies?.sid;
   if (sid) {
     await redisClient.json.del(`session:${sid}`);
   }
@@ -176,7 +254,6 @@ export async function logoutUser(req, res) {
   res.clearCookie("sid", {
     httpOnly: true,
     sameSite: "lax",
-    maxAge: 0,
   });
 
   return res.status(200).json({ message: "Logged out successfully" });
@@ -184,16 +261,14 @@ export async function logoutUser(req, res) {
 
 export async function logoutUsers(req, res) {
   try {
-    const { sid } = req.signedCookies;
-    const session = await Session.findById(sid);
-
-    if (session) {
-      await Session.deleteMany({ userId: session.userId });
+    const userId = req.user?._id;
+    if (userId) {
+      await deleteAllRedisSessionsForUser(userId);
     }
+
     res.clearCookie("sid", {
       httpOnly: true,
       sameSite: "lax",
-      maxAge: 0,
     });
 
     return res
@@ -215,7 +290,7 @@ export async function allUsersInfo(req, res) {
   try {
     if (req.user.role !== "User") {
       const currentUserId = req.user._id;
-      let allUsers = undefined;
+      let allUsers = [];
       if (req.user.role === "Owner") {
         allUsers = await User.find({
           _id: { $ne: currentUserId },
@@ -233,9 +308,14 @@ export async function allUsersInfo(req, res) {
           .select("name email _id isDeleted role");
       }
 
-      const allSessions = await Session.find().lean().select("userId");
-      const allSessionsSet = new Set(
-        allSessions.map(({ userId }) => userId.toString()),
+      const activeUserIds = new Set();
+      await Promise.all(
+        allUsers.map(async (u) => {
+          const docs = await getRedisSessionsByUserId(u._id);
+          if (docs.length > 0) {
+            activeUserIds.add(u._id.toString());
+          }
+        }),
       );
 
       const transformedUsers = allUsers.map(
@@ -243,7 +323,7 @@ export async function allUsersInfo(req, res) {
           id: _id.toString(),
           name,
           email,
-          isLoggedIn: allSessionsSet.has(_id.toString()),
+          isLoggedIn: activeUserIds.has(_id.toString()),
           isDeleted,
           role,
         }),
@@ -270,8 +350,27 @@ export async function logoutByAdmin(req, res) {
         .status(403)
         .json({ message: "You are not authorized to logout users" });
     }
-    const { userId } = req.body;
-    await Session.deleteMany({ userId });
+
+    const targetObjectId = toObjectId(req.body?.userId);
+    if (!targetObjectId) {
+      return res.status(400).json({ message: "Valid userId is required" });
+    }
+
+    const targetUser = await User.findById(targetObjectId).select("role");
+    if (!targetUser) {
+      return res.status(404).json({ message: "User not found" });
+    }
+
+    if (
+      ROLE_HIERARCHY[targetUser.role] >= ROLE_HIERARCHY[req.user.role] &&
+      !targetObjectId.equals(req.user._id)
+    ) {
+      return res.status(403).json({
+        message: "You cannot logout a user with equal or higher rank",
+      });
+    }
+
+    await deleteAllRedisSessionsForUser(targetObjectId);
     return res.status(200).json({ message: "Logged out user successfully" });
   } catch (err) {
     console.log(err);
@@ -283,80 +382,54 @@ export async function logoutByAdmin(req, res) {
 
 export async function deleteByAdmin(req, res) {
   try {
-    if (req.user.role !== "Admin") {
+    if (!["Admin", "Owner"].includes(req.user.role)) {
       return res
         .status(403)
         .json({ message: "You are not authorized to delete users" });
     }
 
-    const { userId } = req.body;
-    if (!userId) {
+    if (!["Admin", "Owner"].includes(req.user.role)) {
       return res
-        .status(400)
-        .json({ message: "userId is required in request body" });
+        .status(403)
+        .json({ message: "You are not authorized to delete users" });
     }
 
-    const currentAdminId = req.user._id?.toString() || req.user.id;
-    if (userId === currentAdminId) {
+    const targetObjectId = toObjectId(req.body?.userId);
+    if (!targetObjectId) {
+      return res
+        .status(400)
+        .json({ message: "Valid userId is required in request body" });
+    }
+
+    if (targetObjectId.equals(req.user._id)) {
       return res.status(400).json({
         message: "Action denied: You cannot delete your own account.",
       });
     }
 
-    const user = await User.findById(userId);
-    if (!user) {
+    const targetUser = await User.findById(targetObjectId);
+    if (!targetUser) {
       return res.status(404).json({ message: "User not found" });
     }
 
-    await Session.deleteMany({ userId });
+    if (ROLE_HIERARCHY[targetUser.role] >= ROLE_HIERARCHY[req.user.role]) {
+      return res.status(403).json({
+        message: "You cannot delete a user with equal or higher rank.",
+      });
+    }
 
-    if (user.rootFolderId) {
-      const folder = await Folder.findById(user.rootFolderId);
+    await deleteAllRedisSessionsForUser(targetObjectId);
 
-      if (folder) {
-        const folderObjectId = folder._id;
-
-        const targetFolder = await Folder.findById(folderObjectId)
-          .lean()
-          .select("userId");
-
-        if (!targetFolder)
-          return res.status(404).json({ message: "Folder doesnt exist" });
-
-        if (!targetFolder.userId.equals(userId)) {
-          return res
-            .status(403)
-            .json({ message: "You are not authorized to delete this folder" });
-        }
-
-        const { folderIds, fileIds } = await getFolderContentsRecursive(
-          folderObjectId,
-          userId,
-        );
-
-        for (const file of fileIds) {
-          try {
-            const filePath = `${STORAGE_PATH}/${file._id}${file.fileExtension}`;
-            await rm(filePath, { force: true, recursive: true });
-          } catch (err) {
-            console.warn(err);
-            return res.status(500).json({
-              message:
-                "Error occured while deleting files from folder deletion",
-            });
-          }
-        }
-
-        const extractedFileIds = fileIds.map((file) => file._id);
-        await Promise.all([
-          File.deleteMany({ _id: { $in: extractedFileIds } }),
-          Folder.deleteMany({ _id: { $in: folderIds } }),
-        ]);
+    if (targetUser.rootFolderId) {
+      const folder = await Folder.findById(targetUser.rootFolderId)
+        .lean()
+        .select("_id userId");
+      if (folder && folder.userId.equals(targetObjectId)) {
+        await deleteFolderTreeAndFiles(folder._id, targetObjectId);
       }
     }
 
-    await user.deleteOne();
-
+    await targetUser.deleteOne();
     return res.status(200).json({ message: "Deleted user successfully" });
   } catch (err) {
     console.log(err);
@@ -368,33 +441,41 @@ export async function deleteByAdmin(req, res) {
 
 export async function softDeleteByAdmin(req, res) {
   try {
-    if (req.user.role !== "Admin" && req.user.role !== "Owner") {
+    if (!["Admin", "Owner"].includes(req.user.role)) {
       return res
         .status(403)
         .json({ message: "You are not authorized to soft delete users" });
     }
 
-    const { userId } = req.body;
-    if (!userId) {
+    const targetObjectId = toObjectId(req.body?.userId);
+    if (!targetObjectId) {
       return res
         .status(400)
-        .json({ message: "userId is required in request body" });
+        .json({ message: "Valid userId is required in request body" });
     }
 
-    const user = await User.findByIdAndUpdate(
-      userId,
-      {
-        isDeleted: true,
-        deletedAt: new Date(),
-      },
-      { new: true },
-    );
+    if (targetObjectId.equals(req.user._id)) {
+      return res.status(400).json({
+        message: "Action denied: You cannot soft delete your own account.",
+      });
+    }
 
-    if (!user) {
+    const targetUser = await User.findById(targetObjectId);
+    if (!targetUser) {
       return res.status(404).json({ message: "User not found" });
     }
 
-    await Session.deleteMany({ userId });
+    if (ROLE_HIERARCHY[targetUser.role] >= ROLE_HIERARCHY[req.user.role]) {
+      return res.status(403).json({
+        message: "You cannot soft delete a user with equal or higher rank.",
+      });
+    }
+
+    targetUser.isDeleted = true;
+    targetUser.deletedAt = new Date();
+    await targetUser.save();
+
+    await deleteAllRedisSessionsForUser(targetObjectId);
 
     return res.status(200).json({ message: "User soft deleted successfully" });
   } catch (err) {
@@ -413,15 +494,15 @@ export async function recoverSoftDeletedUser(req, res) {
         .json({ message: "You are not authorized to recover users" });
     }
 
-    const { userId } = req.body;
-    if (!userId) {
+    const targetObjectId = toObjectId(req.body?.userId);
+    if (!targetObjectId) {
       return res
         .status(400)
-        .json({ message: "userId is required in request body" });
+        .json({ message: "Valid userId is required in request body" });
     }
 
     const user = await User.findByIdAndUpdate(
-      userId,
+      targetObjectId,
       {
         isDeleted: false,
         deletedAt: null,
@@ -444,36 +525,30 @@ export async function recoverSoftDeletedUser(req, res) {
 
 export async function changeUserRoles(req, res) {
   try {
-    const ROLE_HIERARCHY = {
-      User: 1,
-      Manager: 2,
-      Admin: 3,
-      Owner: 4,
-    };
-
     const currentUserRole = req.user.role;
-    const { userId, newRole } = req.body;
-    const targetUser = await User.findById(userId);
+    const targetObjectId = toObjectId(req.body?.userId);
+    const { newRole } = req.body;
+    if (!targetObjectId) {
+      return res.status(400).json({ error: "Valid userId is required." });
+    }
 
-    if (
-      ROLE_HIERARCHY[currentUserRole] <= 1 ||
-      !ROLE_HIERARCHY[currentUserRole]
-    ) {
+    if (targetObjectId.equals(req.user._id)) {
+      return res
+        .status(400)
+        .json({ error: "You cannot change your own role." });
+    }
+
+    if (!newRole || !ROLE_HIERARCHY[newRole] || newRole === "Owner") {
+      return res.status(400).json({ error: "Invalid or disallowed role." });
+    }
+
+    if (ROLE_HIERARCHY[newRole] >= ROLE_HIERARCHY[currentUserRole]) {
       return res.status(403).json({
-        message: "Access denied. Insufficient permissions.",
+        error: "You cannot assign a role equal to or higher than your own.",
       });
     }
 
-    if (!ROLE_HIERARCHY[newRole]) {
-      return res.status(400).json({ error: "Invalid role specified." });
-    }
-
-    if (ROLE_HIERARCHY[newRole] > ROLE_HIERARCHY[currentUserRole]) {
-      return res
-        .status(403)
-        .json({ error: "You cannot assign a role higher than your own." });
-    }
-
+    const targetUser = await User.findById(targetObjectId);
     if (!targetUser) {
       return res.status(404).json({ error: "Target user not found." });
     }
