@@ -94,8 +94,14 @@ export async function postFile(req, res) {
     }
 
     const fileName = req.headers.filename;
+    const rawFileSize = req.headers.filesize;
     if (!fileName)
       return res.status(400).json({ message: "Filename is required" });
+
+    const fileSize = Number(rawFileSize);
+    if (!Number.isFinite(fileSize) || fileSize < 0) {
+      return res.status(400).json({ message: "Valid filesize is required" });
+    }
 
     const decodedFileName = decodeURIComponent(fileName);
     const sanitizedBaseName = path.basename(decodedFileName);
@@ -103,6 +109,7 @@ export async function postFile(req, res) {
 
     const newFileRecord = await File.create({
       fileExtension,
+      fileSize,
       name: decodedFileName,
       parentFolderId: parentFolderObjectId,
     });

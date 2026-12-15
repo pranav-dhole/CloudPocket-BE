@@ -14,6 +14,10 @@ const fileSchema = new Schema({
     type: String,
     required: true,
   },
+  fileSize: {
+    type: Number,
+    required: true,
+  },
 });
 
 export const File = mongoose.model("File", fileSchema);
