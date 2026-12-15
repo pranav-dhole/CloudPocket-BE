@@ -13,11 +13,16 @@ import cookieParser from "cookie-parser";
 import { checkAuth } from "./middlewares/authMiddleware.js";
 import { connectDB } from "./database.js";
 import { globalRateLimiter } from "./utils/rateLimiters.js";
+import helmet from "helmet";
 
 try {
   const db = await connectDB();
   const app = express();
   const PORT = process.env.PORT || 3000;
+
+  // adds CSP headers for security purposes
+  app.use(helmet());
+
   app.use(express.json());
   app.use(cors({ origin: process.env.CLIENT_URL, credentials: true }));
   app.use(cookieParser(process.env.COOKIE_SECRET));
