@@ -7,6 +7,7 @@ import idAuth from "../middlewares/idAuthMiddleware.js";
 import { File } from "../models/fileModel.js";
 import { Folder } from "../models/folderModel.js";
 import { Types } from "mongoose";
+import { Transform } from "stream";
 
 export async function deleteFile(req, res) {
   try {
@@ -79,6 +80,7 @@ export async function getFile(req, res) {
 export async function postFile(req, res) {
   let createdFileId = null;
   let filePath = null;
+  let writeStream = null;
   try {
     const parentFolderId = req.params.parentFolderId || req.user.rootFolderId;
     const parentFolderObjectId = new Types.ObjectId(parentFolderId);
@@ -99,8 +101,16 @@ export async function postFile(req, res) {
       return res.status(400).json({ message: "Filename is required" });
 
     const fileSize = Number(rawFileSize);
-    if (!Number.isFinite(fileSize) || fileSize < 0) {
+    if (!Number.isFinite(fileSize) || fileSize <= 0) {
       return res.status(400).json({ message: "Valid filesize is required" });
+    }
+
+    const maxFileSizeMb = Number(process.env.MAX_FILE_SIZE);
+    const maxBytes = maxFileSizeMb * 1024 * 1024;
+    if (fileSize > maxBytes) {
+      return res.status(413).json({
+        message: `File exceeds max allowed size of ${maxFileSizeMb} MB`,
+      });
     }
 
     const decodedFileName = decodeURIComponent(fileName);
@@ -116,21 +126,51 @@ export async function postFile(req, res) {
     createdFileId = newFileRecord._id;
     const fullFileName = createdFileId.toString() + fileExtension;
     filePath = path.join(STORAGE_PATH, fullFileName);
-    const writeStream = createWriteStream(filePath);
+    writeStream = createWriteStream(filePath);
 
     req.on("aborted", () => {
-      writeStream.destroy();
+      writeStream?.destroy(new Error("Request aborted by client"));
     });
-    await pipeline(req, writeStream);
+
+    let totalFileLength = 0;
+    const sizeGuardStream = new Transform({
+      transform(chunk, _encoding, callback) {
+        totalFileLength += chunk.length;
+
+        if (totalFileLength > fileSize || totalFileLength > maxBytes) {
+          const err = new Error(
+            "Uploaded file exceeds declared or maximum allowed size",
+          );
+          err.code = "FILE_TOO_LARGE";
+          return callback(err);
+        }
+
+        callback(null, chunk);
+      },
+    });
+
+    await pipeline(req, sizeGuardStream, writeStream);
+    if (fileSize !== totalFileLength) {
+      await newFileRecord.updateOne({ fileSize: totalFileLength });
+    }
 
     return res.status(201).json({ message: "File created successfully" });
   } catch (err) {
     console.error(err);
+
+    if (writeStream && !writeStream.destroyed) {
+      writeStream.destroy();
+    }
     if (filePath) await unlink(filePath).catch(() => null);
     if (createdFileId) {
       await File.deleteOne({ _id: createdFileId }).catch(console.error);
     }
     if (!res.headersSent) {
+      if (err?.code === "FILE_TOO_LARGE") {
+        return res
+          .status(413)
+          .json({ message: "Uploaded file exceeds allowed size limit" });
+      }
       return res
         .status(500)
         .json({ message: "Error occured while uploading file" });
