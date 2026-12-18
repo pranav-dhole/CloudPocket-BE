@@ -4,6 +4,7 @@ import { getFolderContentsRecursive } from "../utils/getFolderContentsRecursive.
 import { Folder } from "../models/folderModel.js";
 import { File } from "../models/fileModel.js";
 import { Types } from "mongoose";
+import { updateFoldersSize } from "../utils/updateFoldersSize.js";
 
 export async function postFolder(req, res) {
   try {
@@ -93,10 +94,8 @@ export async function getFolderData(req, res) {
   try {
     const folderId = req.params.folderId || req.user.rootFolderId;
     const folderObjectId = new Types.ObjectId(folderId);
-    const folderData = await Folder.findById(folderObjectId)
-      .lean()
-      .select("userId");
 
+    const folderData = await Folder.findById(folderObjectId).lean();
     if (!folderData)
       return res.status(404).json({ message: "Folder doesnt exist" });
 
@@ -106,16 +105,26 @@ export async function getFolderData(req, res) {
         .json({ message: "You are not authorized to access this folder" });
     }
 
-    const files = await File.find({ parentFolderId: folderObjectId }).lean();
-    const folders = await Folder.find({
-      parentFolderId: folderObjectId,
-    }).lean();
+    const [files, rawFolders] = await Promise.all([
+      File.find({ parentFolderId: folderObjectId }).lean(),
+      Folder.find({
+        parentFolderId: folderObjectId,
+      }).lean(),
+    ]);
+
+    const foldersWithSizes = await Promise.all(
+      rawFolders.map(async (childFolder) => ({
+        ...childFolder,
+        folderSize: childFolder.folderSize ?? 0,
+      })),
+    );
 
     const formatDoc = ({ _id, ...doc }) => ({ id: _id, ...doc });
     return res.status(200).json({
       ...formatDoc(folderData),
+      folderSize: folderData.folderSize ?? 0,
       files: files.map(formatDoc),
-      folders: folders.map(formatDoc),
+      folders: foldersWithSizes.map(formatDoc),
     });
   } catch (err) {
     console.error(err);
@@ -131,9 +140,7 @@ export async function deleteFolder(req, res) {
     const folderObjectId = new Types.ObjectId(folderId);
     const userId = req.user._id;
 
-    const targetFolder = await Folder.findById(folderObjectId)
-      .lean()
-      .select("userId");
+    const targetFolder = await Folder.findById(folderObjectId).lean();
 
     if (!targetFolder)
       return res.status(404).json({ message: "Folder doesnt exist" });
@@ -147,6 +154,11 @@ export async function deleteFolder(req, res) {
     const { folderIds, fileIds } = await getFolderContentsRecursive(
       folderObjectId,
       userId,
+    );
+
+    const totalDeletedBytes = fileIds.reduce(
+      (sum, file) => sum + (Number(file.fileSize) || 0),
+      0,
     );
 
     for (const file of fileIds) {
@@ -166,6 +178,10 @@ export async function deleteFolder(req, res) {
       File.deleteMany({ _id: { $in: extractedFileIds } }),
       Folder.deleteMany({ _id: { $in: folderIds } }),
     ]);
+
+    if (totalDeletedBytes > 0 && targetFolder.parentFolderId) {
+      await updateFoldersSize(targetFolder.parentFolderId, -totalDeletedBytes);
+    }
 
     return res
       .status(200)

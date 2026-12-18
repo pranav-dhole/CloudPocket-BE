@@ -10,7 +10,7 @@ export async function getFolderContentsRecursive(targetFolderId, userId) {
   const files = await File.find({
     parentFolderId: targetFolderId,
   })
-    .select({ _id: 1, fileExtension: 1 })
+    .select({ _id: 1, fileExtension: 1, fileSize: 1 })
     .lean();
 
   allFileIds.push(...files);

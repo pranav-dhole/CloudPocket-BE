@@ -15,6 +15,10 @@ const folderSchema = new Schema({
     required: true,
     ref: "User",
   },
+  folderSize: {
+    type: Number,
+    default: 0,
+  },
 });
 
 export const Folder = mongoose.model("Folder", folderSchema);

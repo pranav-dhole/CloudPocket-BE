@@ -8,6 +8,7 @@ import { File } from "../models/fileModel.js";
 import { Folder } from "../models/folderModel.js";
 import { Types } from "mongoose";
 import { Transform } from "stream";
+import { updateFoldersSize } from "../utils/updateFoldersSize.js";
 
 export async function deleteFile(req, res) {
   try {
@@ -21,7 +22,7 @@ export async function deleteFile(req, res) {
 
     const parentFolderData = await Folder.findOne({
       _id: fileData.parentFolderId,
-    }).lean();
+    });
 
     if (!parentFolderData)
       return res.status(404).json({ message: "Parent folder doesnt exist" });
@@ -36,6 +37,8 @@ export async function deleteFile(req, res) {
     await rm(filePath, {
       recursive: true,
     });
+
+    await updateFoldersSize(parentFolderData._id, -fileData.fileSize);
 
     return res.status(200).json({ message: "File deleted successfully" });
   } catch (err) {
@@ -84,9 +87,7 @@ export async function postFile(req, res) {
   try {
     const parentFolderId = req.params.parentFolderId || req.user.rootFolderId;
     const parentFolderObjectId = new Types.ObjectId(parentFolderId);
-    const parentFolder = await Folder.findById(parentFolderObjectId)
-      .lean()
-      .select("userId");
+    const parentFolder = await Folder.findById(parentFolderObjectId);
     if (!parentFolder)
       return res.status(404).json({ message: "Parent folder doesnt exist" });
     if (!parentFolder.userId.equals(req.user._id)) {
@@ -153,6 +154,8 @@ export async function postFile(req, res) {
     if (fileSize !== totalFileLength) {
       await newFileRecord.updateOne({ fileSize: totalFileLength });
     }
+
+    await updateFoldersSize(parentFolderObjectId, totalFileLength);
 
     return res.status(201).json({ message: "File created successfully" });
   } catch (err) {
